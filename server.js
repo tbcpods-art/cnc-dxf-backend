@@ -186,38 +186,97 @@ app.get("/download", (req, res) => {
 });
 
 // ==========================
+// BLACK FRIDAY 2026
+// UK is on GMT throughout this promotion, so these UTC times are UK times.
+// Start: 16 November 2026 at 00:01 (inclusive)
+// End:   1 December 2026 at 00:00 (exclusive)
+// ==========================
+const BLACK_FRIDAY_START = Date.parse("2026-11-16T00:01:00Z");
+const BLACK_FRIDAY_END = Date.parse("2026-12-01T00:00:00Z");
+const BLACK_FRIDAY_COUPON_ID = "cncdxf_black_friday_2026_20";
+
+function isBlackFridayActive() {
+  const now = Date.now();
+  return now >= BLACK_FRIDAY_START && now < BLACK_FRIDAY_END;
+}
+
+// Create this reusable Stripe coupon automatically on the first checkout
+// during the sale. Subsequent checkouts reuse the same coupon.
+let blackFridayCouponPromise;
+async function getBlackFridayCouponId() {
+  if (!blackFridayCouponPromise) {
+    blackFridayCouponPromise = (async () => {
+      let coupon;
+      try {
+        coupon = await stripe.coupons.retrieve(BLACK_FRIDAY_COUPON_ID);
+      } catch (err) {
+        if (err.code !== "resource_missing") throw err;
+        try {
+          coupon = await stripe.coupons.create({
+            id: BLACK_FRIDAY_COUPON_ID,
+            name: "Black Friday 2026 - 20% off",
+            percent_off: 20,
+            duration: "once",
+          });
+        } catch (createErr) {
+          // A concurrent checkout may have created the coupon first.
+          if (createErr.code !== "resource_already_exists") throw createErr;
+          coupon = await stripe.coupons.retrieve(BLACK_FRIDAY_COUPON_ID);
+        }
+      }
+      if (!coupon.valid || coupon.percent_off !== 20 || coupon.duration !== "once") {
+        throw new Error("Black Friday coupon settings in Stripe are incorrect");
+      }
+      return coupon.id;
+    })().catch((err) => {
+      blackFridayCouponPromise = undefined; // Allow a retry if Stripe was unavailable.
+      throw err;
+    });
+  }
+  return blackFridayCouponPromise;
+}
+
+// ==========================
 // STRIPE CHECKOUT
 // ==========================
 app.post("/create-checkout-session", async (req, res) => {
-  const cart = req.body.cart;
-
-  const line_items = cart.map((item) => ({
-    price_data: {
-      currency: "gbp",
-      product_data: { name: item.name },
-      unit_amount: Math.round(item.price * 100),
-    },
-    quantity: item.qty,
-  }));
-
   try {
+    const cart = req.body?.cart;
+    if (!Array.isArray(cart) || cart.length === 0 || cart.some(
+      (item) => !item || typeof item.name !== "string" ||
+        !Number.isFinite(Number(item.price)) || Number(item.price) <= 0 ||
+        !Number.isInteger(Number(item.qty)) || Number(item.qty) < 1
+    )) {
+      return res.status(400).json({ error: "Invalid cart" });
+    }
+
+    // Keep the normal prices so Stripe Checkout can show the discount separately.
+    const line_items = cart.map((item) => ({
+      price_data: {
+        currency: "gbp",
+        product_data: { name: item.name },
+        unit_amount: Math.round(Number(item.price) * 100),
+      },
+      quantity: Number(item.qty),
+    }));
+
+    const saleActive = isBlackFridayActive();
+    const couponId = saleActive ? await getBlackFridayCouponId() : null;
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       line_items,
-
+      ...(couponId ? { discounts: [{ coupon: couponId }] } : {}),
       success_url:
         "https://www.cncdxffiles.co.uk/success.html?session_id={CHECKOUT_SESSION_ID}",
-
       cancel_url: "https://www.cncdxffiles.co.uk/cart.html",
-
       metadata: {
-        cart: JSON.stringify(cart)
-      }
+        cart: JSON.stringify(cart),
+      },
     });
 
     res.json({ url: session.url });
   } catch (err) {
-    console.error(err);
+    console.error("Checkout error:", err);
     res.status(500).send("Checkout failed");
   }
 });
