@@ -191,7 +191,7 @@ app.get("/download", (req, res) => {
 // Start: 16 November 2026 at 00:01 (inclusive)
 // End:   1 December 2026 at 00:00 (exclusive)
 // ==========================
-const BLACK_FRIDAY_START = Date.parse("2020-01-01T00:00:00Z");
+const BLACK_FRIDAY_START = Date.parse("2026-11-16T00:01:00Z");
 const BLACK_FRIDAY_END = Date.parse("2026-12-01T00:00:00Z");
 const BLACK_FRIDAY_COUPON_ID = "cncdxf_black_friday_2026_20";
 
