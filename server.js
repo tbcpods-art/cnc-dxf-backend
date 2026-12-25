@@ -186,54 +186,25 @@ app.get("/download", (req, res) => {
 });
 
 // ==========================
-// BLACK FRIDAY 2026
-// UK is on GMT throughout this promotion, so these UTC times are UK times.
-// Start: 16 November 2026 at 00:01 (inclusive)
-// End:   1 December 2026 at 00:00 (exclusive)
+// BOXING DAY 2026 / NEW YEAR 2027
+// All dates are UTC; the UK is on GMT for this whole promotion.
+// Starts 26 December 2026 00:01; ends 11 January 2027 00:00 (exclusive).
+// Only the three bundles below qualify. No all-cart Stripe coupon is used.
 // ==========================
-const BLACK_FRIDAY_START = Date.parse("2026-11-16T00:01:00Z");
-const BLACK_FRIDAY_END = Date.parse("2026-12-01T00:00:00Z");
-const BLACK_FRIDAY_COUPON_ID = "cncdxf_black_friday_2026_20";
+const BOXING_DAY_START = Date.parse("2026-12-26T00:01:00Z");
+const BOXING_DAY_END = Date.parse("2027-01-11T00:00:00Z");
 
-function isBlackFridayActive() {
+// Server-authoritative prices for the three eligible bundles, in pence.
+// Do not trust price or name supplied by the browser for these products.
+const BOXING_DAY_BUNDLES = Object.freeze({
+  MEGA_PLYLINING_AND_SHELVING_KIT: { name: "Ply Lining Bundle", pence: 9999 },
+  MEGA_VAN_CONVERSION_BUNDLE: { name: "Mega Van Conversion Bundle", pence: 14999 },
+  ULTIMATE_BUNDLE: { name: "Ultimate Van Conversion Package - DXF + PDF", pence: 19999 },
+});
+
+function isBoxingDayActive() {
   const now = Date.now();
-  return now >= BLACK_FRIDAY_START && now < BLACK_FRIDAY_END;
-}
-
-// Create this reusable Stripe coupon automatically on the first checkout
-// during the sale. Subsequent checkouts reuse the same coupon.
-let blackFridayCouponPromise;
-async function getBlackFridayCouponId() {
-  if (!blackFridayCouponPromise) {
-    blackFridayCouponPromise = (async () => {
-      let coupon;
-      try {
-        coupon = await stripe.coupons.retrieve(BLACK_FRIDAY_COUPON_ID);
-      } catch (err) {
-        if (err.code !== "resource_missing") throw err;
-        try {
-          coupon = await stripe.coupons.create({
-            id: BLACK_FRIDAY_COUPON_ID,
-            name: "Black Friday 2026 - 20% off",
-            percent_off: 20,
-            duration: "once",
-          });
-        } catch (createErr) {
-          // A concurrent checkout may have created the coupon first.
-          if (createErr.code !== "resource_already_exists") throw createErr;
-          coupon = await stripe.coupons.retrieve(BLACK_FRIDAY_COUPON_ID);
-        }
-      }
-      if (!coupon.valid || coupon.percent_off !== 20 || coupon.duration !== "once") {
-        throw new Error("Black Friday coupon settings in Stripe are incorrect");
-      }
-      return coupon.id;
-    })().catch((err) => {
-      blackFridayCouponPromise = undefined; // Allow a retry if Stripe was unavailable.
-      throw err;
-    });
-  }
-  return blackFridayCouponPromise;
+  return now >= BOXING_DAY_START && now < BOXING_DAY_END;
 }
 
 // ==========================
@@ -243,29 +214,41 @@ app.post("/create-checkout-session", async (req, res) => {
   try {
     const cart = req.body?.cart;
     if (!Array.isArray(cart) || cart.length === 0 || cart.some(
-      (item) => !item || typeof item.name !== "string" ||
+      (item) => !item || typeof item.id !== "string" || !Object.hasOwn(productFiles, item.id) || typeof item.name !== "string" ||
         !Number.isFinite(Number(item.price)) || Number(item.price) <= 0 ||
         !Number.isInteger(Number(item.qty)) || Number(item.qty) < 1
     )) {
       return res.status(400).json({ error: "Invalid cart" });
     }
 
-    // Keep the normal prices so Stripe Checkout can show the discount separately.
-    const line_items = cart.map((item) => ({
-      price_data: {
-        currency: "gbp",
-        product_data: { name: item.name },
-        unit_amount: Math.round(Number(item.price) * 100),
-      },
-      quantity: Number(item.qty),
-    }));
+    // Apply the offer to eligible bundles ONLY, not every item in the cart.
+    // Stripe displays the discounted price in an explicitly labelled line item.
+    const saleActive = isBoxingDayActive();
+    const line_items = cart.map((item) => {
+      const product = Object.hasOwn(BOXING_DAY_BUNDLES, item.id)
+        ? BOXING_DAY_BUNDLES[item.id] : null;
+      const originalPence = product ? product.pence : Math.round(Number(item.price) * 100);
+      // Stripe's 20% discount rounds to the nearest penny.
+      const finalPence = saleActive && product
+        ? Math.round(originalPence * 0.8) : originalPence;
+      const name = product
+        ? (saleActive
+            ? `${product.name} (Boxing Day 20% OFF; normally £${(originalPence / 100).toFixed(2)})`
+            : product.name)
+        : item.name;
+      return {
+        price_data: {
+          currency: "gbp",
+          product_data: { name },
+          unit_amount: finalPence,
+        },
+        quantity: Number(item.qty),
+      };
+    });
 
-    const saleActive = isBlackFridayActive();
-    const couponId = saleActive ? await getBlackFridayCouponId() : null;
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       line_items,
-      ...(couponId ? { discounts: [{ coupon: couponId }] } : {}),
       success_url:
         "https://www.cncdxffiles.co.uk/success.html?session_id={CHECKOUT_SESSION_ID}",
       cancel_url: "https://www.cncdxffiles.co.uk/cart.html",
